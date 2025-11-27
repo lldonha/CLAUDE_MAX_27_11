@@ -1,0 +1,199 @@
+{
+  "name": "COSMICA DREAD - Pipeline Completo v2",
+  "nodes": [
+    {
+      "id": "webhook-trigger",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "position": [100, 300],
+      "parameters": {
+        "path": "cosmica-pipeline-v2",
+        "httpMethod": "POST",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "init-pipeline",
+      "name": "Init Pipeline",
+      "type": "n8n-nodes-base.code",
+      "position": [300, 300],
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json || {};\n\nconst pipelineId = `pipeline_${Date.now()}`;\n\nreturn [{\n  json: {\n    pipeline_id: pipelineId,\n    story: body.story || '',\n    generate_images: body.generate_images !== false,\n    started_at: new Date().toISOString()\n  }\n}];"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "call-story-director",
+      "name": "Call Story Director",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [520, 300],
+      "parameters": {
+        "url": "http://localhost:5678/webhook/supervisor-v2",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ story: $json.story }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "typeVersion": 4.2
+    },
+    {
+      "id": "call-media-gen",
+      "name": "Generate Image Prompts",
+      "type": "n8n-nodes-base.code",
+      "position": [740, 300],
+      "parameters": {
+        "jsCode": "const initData = $('Init Pipeline').first().json;\nconst storyData = $input.first().json;\nconst enUS = storyData.stories?.['en-US'] || {};\n\nconst prompt = `You are a professional image prompt engineer for horror content.\n\nGenerate image prompts for each scene of this horror video.\n\nTitle: ${enUS.title || 'Untitled'}\nHook: ${enUS.hook || ''}\nScenes: ${JSON.stringify(enUS.scenes || [])}\n\nFor each scene, create:\n1. image_prompt: Detailed visual description for Flux image generation. Include:\n   - Composition and framing (close-up, wide shot, etc.)\n   - Lighting (dim, dramatic shadows, etc.)\n   - Color palette (cold blues, warm ambers, desaturated)\n   - Atmosphere and mood\n   - Specific visual elements\n   \n2. negative_prompt: What to explicitly avoid\n\nIMPORTANT: Return ONLY a valid JSON array. No markdown, no explanation.\nFormat: [{\"scene\": \"0-15s\", \"image_prompt\": \"...\", \"negative_prompt\": \"...\"}]`;\n\ntry {\n  const response = await this.helpers.httpRequest({\n    method: 'POST',\n    url: 'http://host.docker.internal:11434/api/generate',\n    body: {\n      model: 'qwen2.5:14b-instruct-q4_K_M',\n      prompt: prompt,\n      stream: false,\n      options: {\n        temperature: 0.7,\n        num_predict: 2048\n      }\n    },\n    json: true,\n    timeout: 120000\n  });\n\n  // Parse response\n  let imagePrompts = [];\n  const rawResponse = response?.response || '';\n  const cleaned = rawResponse.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n  \n  // Find JSON array in response\n  const jsonMatch = cleaned.match(/\\[\\s*\\{[\\s\\S]*\\}\\s*\\]/);\n  if (jsonMatch) {\n    imagePrompts = JSON.parse(jsonMatch[0]);\n  } else {\n    imagePrompts = JSON.parse(cleaned);\n  }\n\n  return [{ \n    json: { \n      ...storyData, \n      pipeline_id: initData.pipeline_id,\n      generate_images: initData.generate_images,\n      image_prompts: imagePrompts \n    } \n  }];\n} catch (e) {\n  return [{ \n    json: { \n      ...storyData, \n      pipeline_id: initData.pipeline_id,\n      generate_images: false,\n      image_prompts: [],\n      image_prompt_error: e.message\n    } \n  }];\n}"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "check-generate-images",
+      "name": "Should Generate Images?",
+      "type": "n8n-nodes-base.if",
+      "position": [960, 300],
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.generate_images }}",
+              "value2": true
+            },
+            {
+              "value1": "={{ $json.image_prompts?.length > 0 }}",
+              "value2": true
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "call-comfyui",
+      "name": "Call ComfyUI API",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [1180, 200],
+      "parameters": {
+        "url": "http://host.docker.internal:8002/generate-from-pipeline",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ pipeline_id: $json.pipeline_id, image_prompts: $json.image_prompts }) }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "typeVersion": 4.2
+    },
+    {
+      "id": "merge-with-images",
+      "name": "Merge Results with Images",
+      "type": "n8n-nodes-base.code",
+      "position": [1400, 200],
+      "parameters": {
+        "jsCode": "const storyData = $('Generate Image Prompts').first().json;\nconst imageResult = $input.first().json;\n\nreturn [{\n  json: {\n    ...storyData,\n    generated_images: imageResult\n  }\n}];"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "skip-images",
+      "name": "Skip Image Generation",
+      "type": "n8n-nodes-base.code",
+      "position": [1180, 400],
+      "parameters": {
+        "jsCode": "const storyData = $input.first().json;\n\nreturn [{\n  json: {\n    ...storyData,\n    generated_images: null\n  }\n}];"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "merge-paths",
+      "name": "Merge Paths",
+      "type": "n8n-nodes-base.merge",
+      "position": [1620, 300],
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineAll",
+        "options": {}
+      },
+      "typeVersion": 3
+    },
+    {
+      "id": "build-result",
+      "name": "Build Final Result",
+      "type": "n8n-nodes-base.code",
+      "position": [1840, 300],
+      "parameters": {
+        "jsCode": "const initData = $('Init Pipeline').first().json;\nconst allData = $input.first().json;\n\nconst endedAt = new Date().toISOString();\nconst duration = (new Date(endedAt) - new Date(initData.started_at)) / 1000;\n\n// Build image result\nlet imageResult = null;\nif (allData.generated_images && allData.generated_images.success) {\n  imageResult = {\n    success: true,\n    total_scenes: allData.generated_images.total_scenes,\n    successful: allData.generated_images.successful,\n    failed: allData.generated_images.failed,\n    generation_time_seconds: allData.generated_images.total_time_seconds,\n    images: (allData.generated_images.images || []).map(img => ({\n      scene: img.original_scene,\n      download_url: img.download_urls?.[0] || null,\n      seed: img.seed_used\n    }))\n  };\n}\n\nreturn [{\n  json: {\n    success: true,\n    pipeline_id: initData.pipeline_id,\n    duration_seconds: Math.round(duration * 100) / 100,\n    job_uuid: allData.job_uuid,\n    stories: allData.stories,\n    media: {\n      image_prompts: allData.image_prompts || [],\n      generated_images: imageResult,\n      tts_payload: allData.tts_payload\n    },\n    timestamps: {\n      started_at: initData.started_at,\n      ended_at: endedAt\n    }\n  }\n}];"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "respond-webhook",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [2060, 300],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "typeVersion": 1.1
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [[{"node": "Init Pipeline", "type": "main", "index": 0}]]
+    },
+    "Init Pipeline": {
+      "main": [[{"node": "Call Story Director", "type": "main", "index": 0}]]
+    },
+    "Call Story Director": {
+      "main": [[{"node": "Generate Image Prompts", "type": "main", "index": 0}]]
+    },
+    "Generate Image Prompts": {
+      "main": [[{"node": "Should Generate Images?", "type": "main", "index": 0}]]
+    },
+    "Should Generate Images?": {
+      "main": [
+        [{"node": "Call ComfyUI API", "type": "main", "index": 0}],
+        [{"node": "Skip Image Generation", "type": "main", "index": 0}]
+      ]
+    },
+    "Call ComfyUI API": {
+      "main": [[{"node": "Merge Results with Images", "type": "main", "index": 0}]]
+    },
+    "Merge Results with Images": {
+      "main": [[{"node": "Merge Paths", "type": "main", "index": 0}]]
+    },
+    "Skip Image Generation": {
+      "main": [[{"node": "Merge Paths", "type": "main", "index": 1}]]
+    },
+    "Merge Paths": {
+      "main": [[{"node": "Build Final Result", "type": "main", "index": 0}]]
+    },
+    "Build Final Result": {
+      "main": [[{"node": "Respond", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": [
+    {
+      "name": "cosmica-dread"
+    },
+    {
+      "name": "production"
+    }
+  ]
+}

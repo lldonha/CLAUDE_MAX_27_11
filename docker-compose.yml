@@ -1,0 +1,155 @@
+version: '3.8'
+
+services:
+  # ===========================================
+  # n8n - Workflow Automation
+  # ===========================================
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: n8n
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      # Host e porta
+      - N8N_HOST=0.0.0.0
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+
+      # IMPORTANTE: URL base para webhooks de producao
+      # Esta URL e usada para registrar webhooks apos restart
+      - WEBHOOK_URL=${WEBHOOK_URL:-http://localhost:5678/}
+      - N8N_EDITOR_BASE_URL=${N8N_EDITOR_BASE_URL:-http://localhost:5678/}
+
+      # Timezone
+      - GENERIC_TIMEZONE=America/Sao_Paulo
+      - TZ=America/Sao_Paulo
+
+      # Desabilitar autenticacao basica (para dev local)
+      - N8N_BASIC_AUTH_ACTIVE=false
+
+      # Habilitar runners para melhor performance
+      - N8N_RUNNERS_ENABLED=true
+
+      # Database pool
+      - DB_SQLITE_POOL_SIZE=10
+
+      # CRITICO: Configuracoes para webhooks funcionarem apos restart
+      # Manter workflows ativos em memoria
+      - EXECUTIONS_MODE=regular
+      - N8N_SKIP_WEBHOOK_DEREGISTRATION_SHUTDOWN=true
+
+      # Logs para debug
+      - N8N_LOG_LEVEL=${N8N_LOG_LEVEL:-info}
+
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/home/node/workflows:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:5678/healthz || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      - cosmica_network
+
+  # ===========================================
+  # PostgreSQL - Database
+  # ===========================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: pg
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lucas}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-1234}
+      POSTGRES_DB: ${POSTGRES_DB:-n8n_ai_agent}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lucas}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cosmica_network
+
+  # ===========================================
+  # ComfyUI - Image Generation
+  # ===========================================
+  comfyui:
+    image: yanwk/comfyui-boot:latest
+    container_name: comfyui
+    restart: unless-stopped
+    ports:
+      - "8188:8188"
+    volumes:
+      - comfyui_data:/home/runner
+      - ./comfyui:/home/runner/ComfyUI/custom_workflows:ro
+      - ${COMFYUI_MODELS_PATH:-./models}:/home/runner/ComfyUI/models
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    environment:
+      - CLI_ARGS=--listen 0.0.0.0 --port 8188
+    networks:
+      - cosmica_network
+
+  # ===========================================
+  # ComfyUI API Wrapper - Image Generation API
+  # ===========================================
+  comfyui-api:
+    build:
+      context: ./comfyui/api-wrapper
+      dockerfile: Dockerfile
+    container_name: comfyui_api
+    restart: unless-stopped
+    ports:
+      - "8002:8002"
+    environment:
+      - COMFYUI_HOST=http://host.docker.internal:8188
+      - OUTPUT_DIR=/app/output
+      - PORT=8002
+    volumes:
+      - comfyui_images:/app/output
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - n8n
+    networks:
+      - cosmica_network
+
+  # ===========================================
+  # Cloudflare Tunnel (opcional)
+  # ===========================================
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: cloudflared-n8n
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
+    networks:
+      - cosmica_network
+    profiles:
+      - tunnel
+
+volumes:
+  n8n_data:
+  postgres_data:
+  comfyui_data:
+  comfyui_images:
+
+networks:
+  cosmica_network:
+    driver: bridge

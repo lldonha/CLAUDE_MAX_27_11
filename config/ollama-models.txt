@@ -1,0 +1,12 @@
+# Modelos Ollama para CÓSMICA DREAD
+# Execute: ollama pull <modelo>
+
+# Principal - Direção Criativa
+qwen2.5:14b-instruct-q4_K_M
+
+# Alternativas (mais leves)
+# qwen2.5:7b-instruct-q4_K_M
+# llama3.1:8b-instruct-q4_K_M
+
+# Para testes rápidos
+# qwen2.5:3b-instruct-q4_K_M

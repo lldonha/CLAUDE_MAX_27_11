@@ -1,0 +1,99 @@
+{
+  "name": "🎭 CÓSMICA DREAD - Pipeline Principal",
+  "nodes": [
+    {
+      "id": "webhook-trigger",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "position": [100, 300],
+      "parameters": {
+        "path": "cosmica-pipeline",
+        "httpMethod": "POST",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "init-pipeline",
+      "name": "Init Pipeline",
+      "type": "n8n-nodes-base.code",
+      "position": [300, 300],
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json || {};\n\nreturn [{\n  json: {\n    pipeline_id: `pipeline_${Date.now()}`,\n    story: body.story || '',\n    started_at: new Date().toISOString()\n  }\n}];"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "call-story-director",
+      "name": "Call Story Director",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [520, 300],
+      "parameters": {
+        "url": "http://localhost:5678/webhook/supervisor-v2",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ story: $json.story }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "typeVersion": 4.2
+    },
+    {
+      "id": "call-media-gen",
+      "name": "Call Media Generator",
+      "type": "n8n-nodes-base.code",
+      "position": [740, 300],
+      "parameters": {
+        "jsCode": "const storyData = $input.first().json;\nconst enUS = storyData.stories['en-US'];\n\nconst prompt = `Generate image prompts for each scene of this horror video.\n\nTitle: ${enUS.title}\nHook: ${enUS.hook}\nScenes: ${JSON.stringify(enUS.scenes)}\n\nFor each scene, create:\n1. image_prompt: Detailed visual description for Flux/Stable Diffusion (cinematic, horror atmosphere, dark lighting)\n2. negative_prompt: What to avoid\n\nRespond ONLY with valid JSON array like:\n[{\"scene\": \"0-15s\", \"image_prompt\": \"...\", \"negative_prompt\": \"...\"}]`;\n\nconst response = await this.helpers.httpRequest({\n  method: 'POST',\n  url: 'http://host.docker.internal:11434/api/generate',\n  body: {\n    model: 'qwen2.5:14b-instruct-q4_K_M',\n    prompt: prompt,\n    stream: false\n  },\n  json: true,\n  timeout: 120000\n});\n\nreturn [{ json: { ...storyData, media_response: response } }];"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "build-result",
+      "name": "Build Final Result",
+      "type": "n8n-nodes-base.code",
+      "position": [960, 300],
+      "parameters": {
+        "jsCode": "const initData = $('Init Pipeline').first().json;\nconst allData = $input.first().json;\n\n// Parse image prompts from Ollama response\nlet imagePrompts = [];\ntry {\n  const response = allData.media_response?.response || '';\n  const cleaned = response.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n  imagePrompts = JSON.parse(cleaned);\n} catch (e) {\n  imagePrompts = [{ error: e.message, raw: allData.media_response?.response }];\n}\n\nconst endedAt = new Date().toISOString();\nconst duration = (new Date(endedAt) - new Date(initData.started_at)) / 1000;\n\nreturn [{\n  json: {\n    success: true,\n    pipeline_id: initData.pipeline_id,\n    duration_seconds: duration,\n    job_uuid: allData.job_uuid,\n    stories: allData.stories,\n    media: {\n      image_prompts: imagePrompts,\n      tts_payload: allData.tts_payload\n    },\n    timestamps: {\n      started_at: initData.started_at,\n      ended_at: endedAt\n    }\n  }\n}];"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "respond-webhook",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [1180, 300],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "typeVersion": 1.1
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [[{"node": "Init Pipeline", "type": "main", "index": 0}]]
+    },
+    "Init Pipeline": {
+      "main": [[{"node": "Call Story Director", "type": "main", "index": 0}]]
+    },
+    "Call Story Director": {
+      "main": [[{"node": "Call Media Generator", "type": "main", "index": 0}]]
+    },
+    "Call Media Generator": {
+      "main": [[{"node": "Build Final Result", "type": "main", "index": 0}]]
+    },
+    "Build Final Result": {
+      "main": [[{"node": "Respond", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  }
+}

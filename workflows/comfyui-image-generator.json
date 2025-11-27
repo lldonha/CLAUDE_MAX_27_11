@@ -1,0 +1,111 @@
+{
+  "name": "ComfyUI Image Generator",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "generate-images",
+        "httpMethod": "POST",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook - Generate Images",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [100, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\n\n// Validar input\nif (!body.pipeline_id) {\n  throw new Error('pipeline_id is required');\n}\n\nif (!body.image_prompts || !Array.isArray(body.image_prompts)) {\n  throw new Error('image_prompts array is required');\n}\n\nreturn [{\n  json: {\n    pipeline_id: body.pipeline_id,\n    image_prompts: body.image_prompts,\n    started_at: new Date().toISOString(),\n    total_scenes: body.image_prompts.length\n  }\n}];"
+      },
+      "id": "validate-input",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [300, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8002/generate-from-pipeline",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ pipeline_id: $json.pipeline_id, image_prompts: $json.image_prompts }) }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "id": "call-comfyui-api",
+      "name": "Call ComfyUI API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [520, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $('Validate Input').first().json;\nconst result = $input.first().json;\n\nconst endedAt = new Date().toISOString();\nconst totalTime = result.total_time_seconds || 0;\n\n// Construir URLs para acesso às imagens\nconst imageUrls = (result.images || []).map((img, i) => ({\n  scene_index: i,\n  original_scene: img.original_scene,\n  success: img.success,\n  download_urls: img.download_urls || [],\n  local_path: img.local_paths?.[0] || null,\n  seed_used: img.seed_used,\n  generation_time: img.generation_time_seconds\n}));\n\nreturn [{\n  json: {\n    success: result.success,\n    pipeline_id: input.pipeline_id,\n    total_scenes: result.total_scenes,\n    successful: result.successful,\n    failed: result.failed,\n    total_generation_time_seconds: totalTime,\n    images: imageUrls,\n    timestamps: {\n      started_at: input.started_at,\n      ended_at: endedAt\n    },\n    // Endpoint para baixar imagens do wrapper\n    api_base_url: 'http://localhost:8002'\n  }\n}];"
+      },
+      "id": "build-response",
+      "name": "Build Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [740, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "id": "respond-webhook",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [960, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: false, error: $json.message || 'Unknown error', pipeline_id: $('Validate Input').first().json?.pipeline_id } }}"
+      },
+      "id": "error-response",
+      "name": "Error Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [740, 500]
+    }
+  ],
+  "connections": {
+    "Webhook - Generate Images": {
+      "main": [[{"node": "Validate Input", "type": "main", "index": 0}]]
+    },
+    "Validate Input": {
+      "main": [[{"node": "Call ComfyUI API", "type": "main", "index": 0}]]
+    },
+    "Call ComfyUI API": {
+      "main": [[{"node": "Build Response", "type": "main", "index": 0}]]
+    },
+    "Build Response": {
+      "main": [[{"node": "Respond to Webhook", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "cosmica-dread"
+    },
+    {
+      "name": "image-generation"
+    }
+  ]
+}

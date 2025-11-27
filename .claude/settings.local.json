@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ls -la \"E:\\claude_cosmicdread\\cosmica-dread\\{workflows,comfyui\")",
+      "Bash(git init:*)",
+      "Bash(git add:*)",
+      "Bash(git commit -m \"$(cat <<''EOF''\nfeat: Setup completo COSMICA DREAD com integracao ComfyUI\n\n- API wrapper FastAPI para ComfyUI (porta 8002)\n  - Endpoint /generate-from-pipeline para integracao n8n\n  - Download automatico de imagens com pipeline_id\n  - Health check e logging estruturado\n\n- Workflows n8n\n  - pipeline-completo.json: Pipeline v2 com geracao de imagens\n  - comfyui-image-generator.json: Workflow dedicado para imagens\n\n- Docker compose atualizado\n  - Servico comfyui-api para o wrapper\n  - Configuracoes para webhooks de producao funcionarem\n  - N8N_SKIP_WEBHOOK_DEREGISTRATION_SHUTDOWN=true\n\n- Scripts PowerShell\n  - test-comfyui.ps1: Testa API de geracao de imagens\n  - reactivate-webhooks.ps1: Diagnostico de webhooks\n\n- Documentacao\n  - README.md reescrito com instrucoes completas\n  - WEBHOOKS-TROUBLESHOOTING.md: Guia para resolver 404\n\nStack: n8n + Ollama + ComfyUI/Flux + F5-TTS + PostgreSQL\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\")"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}
